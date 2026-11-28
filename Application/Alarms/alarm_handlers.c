@@ -15,6 +15,7 @@
 #include <cjson/cJSON.h>
 
 #include "alarm_handlers.h"
+#include "QR_reader/qr_reader_app.h"
 
 alarm_status_t alarm_status_bits;
 
@@ -472,4 +473,180 @@ int find_next_alarm(time_t now, time_t *new_alarm, alarm_t *alarm_lst)
         *new_alarm = best; //value to set the RTC to
     }
     return best_idx; 
+}
+
+/**
+ * 
+ * 
+ */
+int QR_to_alarm_lst(alarm_t *alarm_lst, tiny_code_reader_results_t *qr_data)
+{
+    int alarm_idx = 0;
+    int qr_stat = qr_code_rdy(qr_data); //read QR code if there is one
+    if (qr_stat < 0)
+    {
+        return -1; //error
+    }
+
+    if (qr_stat == 0)
+    {
+        ++qr_data->empty_ticks;
+        if (qr_data->empty_ticks >= 6) //cool down for not reading double QR codes
+        {
+            qr_data->RDY_FLG = 1;
+        }
+        return 0;
+    }
+    qr_data->empty_ticks = 0;
+
+    if (qr_data->RDY_FLG == 1)
+    {
+        qr_data->RDY_FLG = 0;
+        printf("In QR code handler\n");
+        qr_data->empty_ticks = 0;
+        if (qr_stat != -1) //read QR code data
+        {
+            cJSON *json = cJSON_Parse(qr_data->content_bytes + 2);
+            if (json == NULL) {
+                const char *error_ptr = cJSON_GetErrorPtr();
+                if (error_ptr != NULL) {
+                    printf("Error: %s\n", error_ptr);
+                }
+                cJSON_Delete(json);
+                return -1;
+            }
+            alarm_cmds_t current_cmd = 0;
+            cJSON *version = cJSON_GetObjectItemCaseSensitive(json, "v"); //make sure data is v1
+            if (cJSON_IsNumber(version) && (version->valueint == 1))
+            {
+                cJSON *cmd = cJSON_GetObjectItemCaseSensitive(json, "cmd"); //command
+                if (cJSON_IsString(cmd) && (cmd->valuestring != NULL))
+                {
+                    current_cmd = alarm_cmd_lookup(cmd->valuestring);
+                }
+                printf("current cmd val %d\n", current_cmd);
+                switch(current_cmd)
+                {
+                    case CMD_ALARM:
+                    {
+                        alarm_idx = alarm_status_bits.num_alarms;//read idx 
+                        printf("Init idx val %d\n", alarm_idx);
+                        alarm_idx++; //move to next spot
+                        alarm_status_bits.num_alarms = alarm_idx; //save back
+                        printf("will write to alarm list idx %d\n", alarm_status_bits.num_alarms);
+                        if (alarm_idx < MAX_ALARMS)
+                        {
+                            cJSON *name = cJSON_GetObjectItemCaseSensitive(json, "name");
+                            cJSON *repeat = cJSON_GetObjectItemCaseSensitive(json, "repeat");
+
+                            if (cJSON_IsString(repeat) && (repeat->valuestring != NULL)) //stored in JSON as string
+                            {
+                                alarm_lst[alarm_idx].kind = type_alarm_type_lookup(repeat->valuestring); //string to int value (enum)
+                            }
+
+                            if (cJSON_IsString(name) && (name->valuestring != NULL))
+                            {
+                                snprintf(alarm_lst[alarm_idx].name, sizeof(alarm_lst[alarm_idx].name), "%s", name->valuestring);
+                            }   
+                            switch(alarm_lst[alarm_idx].kind)
+                            {
+                                case ALARM_ONCE: {
+                                    cJSON *at = cJSON_GetObjectItemCaseSensitive(json, "at");
+                                    if (cJSON_IsNumber(at) == 1)
+                                    {
+                                        alarm_lst[alarm_idx].at = (time_t)at->valuedouble;
+                                    }
+                                    break;
+                                }
+                                case ALARM_DAILY: {
+                                    printf("In daily case\n");
+                                    alarm_lst[alarm_idx].day_mask = 0x7F; //all days set
+                                    cJSON *tod = cJSON_GetObjectItemCaseSensitive(json, "time");
+                                    if (cJSON_IsNumber(tod) == 1)
+                                    {
+                                        if (tod->valueint < 0 || tod->valueint > 86399)
+                                        {
+                                            cJSON_Delete(json);
+                                            return -1; //out of range skipping
+                                        }
+                                        alarm_lst[alarm_idx].time_of_day = tod->valueint;
+                                    }
+                                    break;
+                                }
+                                case ALARM_WEEKLY: {
+                                    cJSON *tod_wk = cJSON_GetObjectItemCaseSensitive(json, "time");
+                                    if (cJSON_IsNumber(tod_wk) == 1)
+                                    {
+                                        if (tod_wk->valueint < 0 || tod_wk->valueint > 86399)
+                                        {
+                                            cJSON_Delete(json);
+                                            return -1; //out of range skipping
+                                        }
+                                        alarm_lst[alarm_idx].time_of_day = tod_wk->valueint;
+                                    }
+                                    cJSON *days = cJSON_GetObjectItemCaseSensitive(json, "days");
+                                    if (!cJSON_IsArray(days))
+                                    {
+                                        cJSON_Delete(json);
+                                        return -1;
+                                    }
+                                    uint8_t mask = 0;
+                                    cJSON *d;
+                                    cJSON_ArrayForEach(d, days)
+                                    {
+                                        if (!cJSON_IsNumber(d))
+                                        {
+                                            continue;
+                                        }
+                                        int wday = d->valueint;
+                                        if (wday < 0 || wday > 6)
+                                        {
+                                            continue;
+                                        }
+                                        mask |= (uint8_t)(1u << wday);  /* set that weekday's bit */
+                                    }
+
+                                    if (mask == 0)
+                                    {
+                                        cJSON_Delete(json);
+                                        return -1;                      /* empty list: alarm could never fire */
+                                    }
+                                    alarm_lst[alarm_idx].day_mask = mask;
+                                    break;
+                                }
+                                default: {
+                                break;
+                                }
+                            } //switch case
+                            alarm_lst[alarm_idx].id = alarm_status_bits.id_cnt + 1;//alarm_lst[alarm_idx - 1].id++;      
+                            alarm_status_bits.id_cnt = alarm_lst[alarm_idx].id;   
+                            alarm_lst[alarm_idx].in_use_FLG = 1;   //set in use
+                        }
+                        else
+                        {
+                            return 77; //alarm list full
+                        }
+                        break;
+                    }
+                    case CMD_ALARM_DEL:
+                    {
+
+                        break;
+                    }
+                    case CMD_SETTIME:
+                    {
+
+                        break;
+                    }
+                    default:
+                    {
+                        cJSON_Delete(json);
+                        return -1;
+                    }
+                }
+            }
+            cJSON_Delete(json); 
+        }
+    }
+    return 1;
 }

@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
+#include "QR_reader/qr_reader_app.h"
 
 #define ALARM_FILE "/etc/alarms.json"
 #define MAX_ALARMS   16
@@ -17,7 +18,7 @@ typedef struct
     int id_cnt;
     int num_alarms;
     int RTC_ARMED_FLG;
-
+    int armed_alarm_idx;
 } alarm_status_t;
 
 typedef enum {
@@ -47,13 +48,11 @@ typedef struct
 
 int arm_alarm(alarm_t *alarm_lst, int rtc_fd);
 int find_next_alarm(time_t now, time_t *new_alarm, alarm_t *alarm_lst);
-//int find_next_alarm(time_t now, time_t *new_alarm, alarm_t *alarm_lst);
 int save_alarm_list(alarm_t *alarm_lst);
 int json_alarms_to_alarm_lst(alarm_t *alarm_lst);
-
 alarm_cmds_t alarm_cmd_lookup(char *data);
 alarm_kind_t type_alarm_type_lookup(char *data);
-//int QR_code_handler(struct pollfd *pfds, alarm_t *alarm_lst, tiny_code_reader_results_t *qr_data);
+int QR_to_alarm_lst(alarm_t *alarm_lst, tiny_code_reader_results_t *qr_data);
 
 
 #endif /* ALARM_HANDLERS_H */

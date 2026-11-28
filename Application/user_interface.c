@@ -28,9 +28,7 @@ void alarms_show(funct_data_t *data);
 int display_time_handler(struct pollfd *pfds, int lcd_fd);
 int keyboard_handler(struct pollfd *pfds, struct input_event *ev);
 int RTC_handler(struct pollfd *pfds, unsigned long *rtc_data);
-
-int QR_code_handler(struct pollfd *pfds, alarm_t *alarm_lst, tiny_code_reader_results_t *qr_data);
-
+int QR_code_handler(struct pollfd *pfds, alarm_t *alarm_lst, tiny_code_reader_results_t *qr_data, int rtc_fd);
 
 static int test_bit(int bit, const unsigned long *arr)
 {
@@ -105,17 +103,10 @@ int main (void)
     alarm_status_bits.num_alarms = 0;
     alarm_status_bits.RTC_ARMED_FLG = 0;
 
-    //cmd_member_t testA;
-    //testA.name = "hello";
-    //testA.handler = test;
 
     cmd_member_t gps_dis;
     gps_dis.name = "SHOW GPS INFO";
     gps_dis.handler = gps_show;
-
-    //cmd_member_t time_dis;
-    //time_dis.name = "SHOW CUR TIME";
-    //time_dis.handler = time_show;
 
     cmd_member_t temper_dis;
     temper_dis.name = "SHOW TEMP";
@@ -129,40 +120,14 @@ int main (void)
     cmd_member_t supported_cmds[MAX_NUM_CMDS] = {gps_dis, temper_dis, alarm_dis};
 
     current_cmds = sizeof(supported_cmds) / sizeof(supported_cmds[0]);
+    printf("current cmds %d\n", current_cmds);
+
     static alarm_t alarms[MAX_ALARMS];   /* zero-initialized: all slots free */
 
-    //json_alarms_to_alarm_lst(alarms); //load from JSON file
+    json_alarms_to_alarm_lst(alarms); //load from JSON file
     funct_data_t dataforfunction;
     dataforfunction.alarm_data = alarms;
 
-    alarms[0].in_use_FLG = 1;
-    alarms[0].kind = ALARM_ONCE;
-    alarms[0].id = 1;
-    alarms[0].at = 1795400165 + 300;
-    snprintf(alarms[0].name, sizeof(alarms[0].name), "%s", "Pick up Kid");
-    alarm_status_bits.num_alarms++;
-    alarms[1].in_use_FLG = 1;
-    alarms[1].kind = ALARM_ONCE;
-    alarms[1].id = 2;
-    alarms[1].at = 1795400165 + 150;
-    snprintf(alarms[1].name, sizeof(alarms[1].name), "%s", "Walk the Dog");
-    alarm_status_bits.num_alarms++;
-    alarm_status_bits.id_cnt = 2;
-/*
-    alarms[2].in_use_FLG = 1;
-    alarms[2].kind = ALARM_WEEKLY;
-    alarms[2].id = 3;
-    alarms[2].day_mask = 0x07;
-    alarms[2].time_of_day = 64800;
-    snprintf(alarms[3].name, sizeof(alarms[3].name), "%s", "test_barf");
-
-    printf("debug alarm list\n");
-    printf("alarm id %d\n", alarms[0].id);
-    printf("alarm name %s\n", alarms[0].name);
-    printf("alarm at %ld\n", alarms[0].at);
-    printf("alarm weekly mask %d\n", alarms[2].day_mask);
-    printf("time of day %d\n", alarms[2].time_of_day);
-*/
     int lcd_fd = open("/dev/lcd", O_WRONLY);
     if (lcd_fd == -1)
     {
@@ -235,14 +200,12 @@ int main (void)
 
     //setup the poll struct
     struct pollfd pfds[MAX_DEVS];
-    //for (int i = 0; i < num_dev; i++) 
-    //{
+
     if (num_dev < 2)
     {
         pfds[keyboard_dev].fd = fds[0];
         pfds[keyboard_dev].events = POLLIN;
     }
-    //}
 
     pfds[rtc_dev].fd = rtc_fd;
     pfds[rtc_dev].events = POLLIN;
@@ -262,8 +225,9 @@ int main (void)
         printf("save alarm failed %d\n", save_stat);
     }
 
-    
+    //alarm_stat is the index to armed alarm will be -1 if no alarms found to arm
     int alarm_stat = arm_alarm(alarms, rtc_fd); //arm alarm list
+    alarm_status_bits.armed_alarm_idx = alarm_stat;
     printf("Starting main loop!\n");
     for (;;)
     {
@@ -286,7 +250,7 @@ int main (void)
 
         }
 
-        int QR_stat = QR_code_handler(pfds, alarms, &qr_sensor);
+        int QR_stat = QR_code_handler(pfds, alarms, &qr_sensor, rtc_fd);
         if (QR_stat != 0)
         {
 
@@ -301,6 +265,7 @@ int main (void)
         if (rtc_stat == 0)
         {
             printf("RTC alarm fired!\n");
+            alarm_stat = alarm_status_bits.armed_alarm_idx;
             printf("alarm stat %d\n", alarm_stat);
             if (alarm_stat >= 0)
             {
@@ -328,6 +293,7 @@ int main (void)
             }
             //function also calls find next alarm
             alarm_stat = arm_alarm(alarms, rtc_fd); //arm any new alarms
+            alarm_status_bits.armed_alarm_idx = alarm_stat;
             if (alarm_stat == -1)
             {
                 alarm_status_bits.RTC_ARMED_FLG = 0;
@@ -349,24 +315,23 @@ int main (void)
             switch(ev.code)
             {
                 case KEY_UP: {
-                    memset(lcd_buff, 0, sizeof(char));
+                    cmd_idx = (cmd_idx + 3 - 1) % 3;
                     printf("UP key pressed\n");
-                    
                     printf("cmd_idx up:%d\n", cmd_idx);
                     lcd_len = snprintf(lcd_buff, sizeof(lcd_buff) - 1, "\033[Lx0y0;\033[Lk%s", supported_cmds[cmd_idx].name);
-                    printf("%s\n", lcd_buff);
+                    //printf("%s\n", lcd_buff);
                     ret_lcd = write(lcd_fd, lcd_buff, lcd_len);                        
-                    cmd_idx = (cmd_idx + current_cmds - 1) % current_cmds;
+                    
                     break;
                 }
                 case KEY_DOWN: {
-                    memset(lcd_buff, 0, sizeof(char));
+                    cmd_idx = (cmd_idx + 3 + 1) % 3;
                     printf("key down pressed\n");
                     printf("cmd_idx dwn:%d\n", cmd_idx);
                     lcd_len = snprintf(lcd_buff, sizeof(lcd_buff) - 1, "\033[Lx0y0;\033[Lk%s", supported_cmds[cmd_idx].name);
-                    printf("%s\n", lcd_buff);
+                    //printf("%s\n", lcd_buff);
                     ret_lcd = write(lcd_fd, lcd_buff, lcd_len);
-                    cmd_idx = (cmd_idx + current_cmds + 1) % current_cmds;;
+                    
                     if (ret_lcd == -1)
                     {
 
@@ -379,7 +344,6 @@ int main (void)
                 }
                 case KEY_ENTER: {
                     printf("enter pressed\n");
-                    cmd_idx = (cmd_idx + current_cmds - 1) % current_cmds;
                     printf("enter cmd idx is %d\n", cmd_idx);
                     supported_cmds[cmd_idx].handler(&dataforfunction);
                     break;
@@ -388,8 +352,6 @@ int main (void)
         }
     }//for ever loop
 }
-
-
 
 /**
  * 
@@ -446,20 +408,10 @@ int keyboard_handler(struct pollfd *pfds, struct input_event *ev)
     }
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-int QR_code_handler(struct pollfd *pfds, alarm_t *alarm_lst, tiny_code_reader_results_t *qr_data)
+/**
+ * 
+ */
+int QR_code_handler(struct pollfd *pfds, alarm_t *alarm_lst, tiny_code_reader_results_t *qr_data, int rtc_fd)
 {
     ssize_t ret;
 
@@ -485,187 +437,23 @@ int QR_code_handler(struct pollfd *pfds, alarm_t *alarm_lst, tiny_code_reader_re
         }
         return 4;
     }   
-    int alarm_idx = 0;
+
     if (ret == sizeof(timerData)) //read QR code and handle new alarm data
     {
-        int qr_stat = qr_code_rdy(qr_data);
-        if (qr_stat == 1)
+        int stat = QR_to_alarm_lst(alarm_lst, qr_data);
+        if (stat == 1)
         {
-           
-            if (qr_data->RDY_FLG == 1)
-            {
-                printf("In QR code handler\n");
-                qr_data->empty_ticks = 0;
-                //int QRlen = qr_code_read(qr_data);
-                if (qr_stat != -1) //read QR code data
-                {
-                    //printf("first bytes %02x %02x\n", qr_data->content_bytes[0], qr_data->content_bytes[1]);
-                    //for(int i = 0; i < qr_data->content_length; i++)
-                    //{
-                    //    printf("%c", qr_data->content_bytes[i]);
-                    //}
-                    // parse the JSON data
-                    cJSON *json = cJSON_Parse(qr_data->content_bytes + 2);
-                    if (json == NULL) {
-                        const char *error_ptr = cJSON_GetErrorPtr();
-                        if (error_ptr != NULL) {
-                            printf("Error: %s\n", error_ptr);
-                        }
-                        cJSON_Delete(json);
-                        return -1;
-                    }
-                    alarm_cmds_t current_cmd = 0;
-                    cJSON *version = cJSON_GetObjectItemCaseSensitive(json, "v"); //make sure data is v1
-                    if (cJSON_IsNumber(version) && (version->valueint == 1))
-                    {
-                        cJSON *cmd = cJSON_GetObjectItemCaseSensitive(json, "cmd"); //command
-                        if (cJSON_IsString(cmd) && (cmd->valuestring != NULL))
-                        {
-                            current_cmd = alarm_cmd_lookup(cmd->valuestring);
-                        }
-                        printf("current cmd val %d\n", current_cmd);
-                        switch(current_cmd)
-                        {
-                            case CMD_ALARM:
-                            {
-                                alarm_idx = alarm_status_bits.num_alarms;//alarm_lst[0].num_alarms_in_lst; //read idx always in idx 0
-                                printf("Init idx val %d\n", alarm_idx);
-                                alarm_idx++; //move to next spot
-                                alarm_status_bits.num_alarms = alarm_idx;
-                                printf("will write to alarm list idx %d\n", alarm_status_bits.num_alarms);
-                                if (alarm_idx < MAX_ALARMS)
-                                {
-
-                                    //cJSON *id = cJSON_GetObjectItemCaseSensitive(json, "id");
-                                    cJSON *name = cJSON_GetObjectItemCaseSensitive(json, "name");
-                                    cJSON *repeat = cJSON_GetObjectItemCaseSensitive(json, "repeat");
-
-                                    if (cJSON_IsString(repeat) && (repeat->valuestring != NULL))
-                                    {
-                                        alarm_lst[alarm_idx].kind = type_alarm_type_lookup(repeat->valuestring);
-                                    }
-
-                                    if (cJSON_IsString(name) && (name->valuestring != NULL))
-                                    {
-                                        snprintf(alarm_lst[alarm_idx].name, sizeof(alarm_lst[alarm_idx].name), "%s", name->valuestring);
-                                    }   
-                                    switch(alarm_lst[alarm_idx].kind)
-                                    {
-                                        case ALARM_ONCE: {
-                                            cJSON *at = cJSON_GetObjectItemCaseSensitive(json, "at");
-                                            if (cJSON_IsNumber(at) == 1)
-                                            {
-                                                alarm_lst[alarm_idx].at = (time_t)at->valuedouble;
-                                            }
-                                            break;
-                                        }
-                                        case ALARM_DAILY: {
-                                            printf("In daily case\n");
-                                            alarm_lst[alarm_idx].day_mask = 0x7F; //all days set
-                                            cJSON *tod = cJSON_GetObjectItemCaseSensitive(json, "time");
-                                            if (cJSON_IsNumber(tod) == 1)
-                                            {
-                                                if (tod->valueint < 0 || tod->valueint > 86399)
-                                                {
-                                                    cJSON_Delete(json);
-                                                    return -1; //out of range skipping
-                                                }
-                                                alarm_lst[alarm_idx].time_of_day = tod->valueint;
-                                            }
-                                            break;
-                                        }
-                                        case ALARM_WEEKLY: {
-                                            cJSON *tod_wk = cJSON_GetObjectItemCaseSensitive(json, "time");
-                                            if (cJSON_IsNumber(tod_wk) == 1)
-                                            {
-                                                if (tod_wk->valueint < 0 || tod_wk->valueint > 86399)
-                                                {
-                                                    cJSON_Delete(json);
-                                                    return -1; //out of range skipping
-                                                }
-                                                alarm_lst[alarm_idx].time_of_day = tod_wk->valueint;
-                                            }
-                                            cJSON *days = cJSON_GetObjectItemCaseSensitive(json, "days");
-                                            if (!cJSON_IsArray(days))
-                                            {
-                                                cJSON_Delete(json);
-                                                return -1;
-                                            }
-                                            uint8_t mask = 0;
-                                            cJSON *d;
-                                            cJSON_ArrayForEach(d, days)
-                                            {
-                                                if (!cJSON_IsNumber(d))
-                                                {
-                                                    continue;
-                                                }
-                                                int wday = d->valueint;
-                                                if (wday < 0 || wday > 6)
-                                                {
-                                                    continue;
-                                                }
-                                                mask |= (uint8_t)(1u << wday);  /* set that weekday's bit */
-                                            }
-
-                                            if (mask == 0)
-                                            {
-                                                cJSON_Delete(json);
-                                                return -1;                      /* empty list: alarm could never fire */
-                                            }
-                                            alarm_lst[alarm_idx].day_mask = mask;
-                                            break;
-                                        }
-                                        default: {
-                                        break;
-                                        }
-                                    } //switch case
-                                    alarm_lst[alarm_idx].id = alarm_status_bits.id_cnt + 1;//alarm_lst[alarm_idx - 1].id++;      
-                                    alarm_status_bits.id_cnt = alarm_lst[alarm_idx].id;   
-                                    alarm_lst[alarm_idx].in_use_FLG = 1;  
-                                }
-                                else
-                                {
-                                    return 77; //alarm list full
-                                }
-                                break;
-                            }
-                            case CMD_ALARM_DEL:
-                            {
-
-                                break;
-                            }
-                            case CMD_SETTIME:
-                            {
-
-                                break;
-                            }
-                            default:
-                            {
-                                cJSON_Delete(json);
-                                return -1;
-                            }
-                        }
-                    }
-                    cJSON_Delete(json); 
-                }
-                qr_data->RDY_FLG = 0;
-                
-            }
+            save_alarm_list(alarm_lst);
+            alarm_status_bits.armed_alarm_idx = arm_alarm(alarm_lst, rtc_fd);
         }
-        else
-        {
-            qr_data->empty_ticks++;
-            if (qr_data->empty_ticks >= 6)
-            {
-                qr_data->RDY_FLG = 1;
-            }
-        }
-
     }
     
     return 0;
 }
 
+/**
+ *  Displays the current time on the lower row of the LCD
+ */
 int display_time_handler(struct pollfd *pfds, int lcd_fd)
 {
     ssize_t ret;
@@ -698,7 +486,7 @@ int display_time_handler(struct pollfd *pfds, int lcd_fd)
         time_t now = time(NULL); 
         time_t local = now - 7 * 3600; //gives AZ time UTC-7 with no DST
         struct tm tmv;
-        gmtime_r(&local, &tmv);           /* gmtime_r on the shifted value gives MST fields */
+        gmtime_r(&local, &tmv); /* gmtime_r on the shifted value gives MST fields */
 
         char line[48];
         int len = snprintf(line, sizeof(line), "\033[Lx0y1;\033[Lk%02d:%02d:%02d MST",
@@ -774,6 +562,10 @@ void alarms_show(funct_data_t *data)
 
     for(int idx = 0; idx < MAX_ALARMS; idx++)
     {
+        if (data->alarm_data[idx].in_use_FLG != 1)
+        {
+            continue;
+        }
         printf("Name %s\n", data->alarm_data[idx].name);
         printf("ID %d\n", data->alarm_data[idx].id);
     }
