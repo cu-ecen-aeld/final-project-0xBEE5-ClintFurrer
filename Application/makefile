@@ -1,6 +1,7 @@
 CC = $(CROSS_COMPILE)gcc
-CFLAGS ?= -Wall -Wextra -O2 -I. -Iinclude
-LDFLAGS ?= -lcjson
+CFLAGS ?= -Wall -Wextra -O2 
+override CFLAGS += -I. -Iinclude
+LDLIBS += -lcjson
 
 TARGET = user_int
 SRCS = user_interface.c QR_reader/qr_reader_app.c Alarms/alarm_handlers.c
@@ -10,7 +11,7 @@ OBJS = $(SRCS:.c=.o)
 all: $(TARGET)
 
 $(TARGET): $(OBJS)
-	$(CC) $(OBJS) -o $(TARGET) $(LDFLAGS)
+	$(CC) $(OBJS) -o $(TARGET) $(LDFLAGS) $(LDLIBS)
 
 %.o: %.c $(HDRS)
 	$(CC) $(CFLAGS) -c $< -o $@
