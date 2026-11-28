@@ -4,7 +4,6 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <linux/i2c-dev.h>
-#include <string.h>
 
 #include "qr_reader_app.h"
 
@@ -33,6 +32,8 @@ int qr_code_init(tiny_code_reader_results_t *qr_sensor)
         return -1;
     }
     qr_sensor->qr_sens_fd = fd;
+    qr_sensor->RDY_FLG = 1;
+    qr_sensor->empty_ticks = 0;
     return 0;    
 }
 
@@ -46,20 +47,30 @@ int qr_code_rdy(tiny_code_reader_results_t *qr_sensor)
 {
     char temp_len[2];
 
-    for(int try = 0; try < 2; try++)
-    {
+    //for(int try = 0; try < 2; try++)
+    //{
         int stat = read(qr_sensor->qr_sens_fd, temp_len, 2);
         if (stat <0)
         {
             return -1;
         }
         qr_sensor->content_length = (temp_len[1] << 8) + temp_len[0];
-        usleep(250000);
+        size_t payload = qr_sensor->content_length;              /* from the header read */
+        size_t total   = payload + 2; 
+        //usleep(250000);
         if (qr_sensor->content_length != 0)
         {
+            int stat = read(qr_sensor->qr_sens_fd, qr_sensor->content_bytes, total); //+2 this the lenght is still part of the read
+            if (stat <0)
+            {
+                return -1;
+            }
+            qr_sensor->content_bytes[total] = '\0';
+            printf("Sensor read length %02x %02x\n", temp_len[1], temp_len[0]);
+            printf("combin len %d\n", qr_sensor->content_length);
             return 1;
         }
-    }
+    //}
     return 0;
 }
 
@@ -70,11 +81,20 @@ int qr_code_rdy(tiny_code_reader_results_t *qr_sensor)
  */
 int qr_code_read(tiny_code_reader_results_t *qr_sensor)
 {
-    int stat = read(qr_sensor->qr_sens_fd, qr_sensor->content_bytes, qr_sensor->content_length+2); //+2 this the lenght is still part of the read
+    size_t payload = qr_sensor->content_length;              /* from the header read */
+    size_t total   = payload + 2;                    /* header + payload */
+
+    if (payload == 0)
+    {
+        return -1;
+    }
+    int stat = read(qr_sensor->qr_sens_fd, qr_sensor->content_bytes, total); //+2 this the lenght is still part of the read
     if (stat <0)
     {
         return -1;
     }
-    return qr_sensor->content_length;
+
+    qr_sensor->content_bytes[total] = '\0';
+    return payload;
 }
 

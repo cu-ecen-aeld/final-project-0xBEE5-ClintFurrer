@@ -6,10 +6,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
+#include "Alarms/alarm_handlers.h"
 
-#define ALARM_FILE "/etc/alarms.json"
-#define MAX_ALARMS   16
-#define DAYS_ALL     0x7F
+extern alarm_status_t alarm_status_bits;
+
 #define MAX_NUM_CMDS 8
 
 #define MAX_DEVS   8
@@ -25,32 +25,21 @@ enum
     num_devices
 };
 
-typedef void (*cmd_handler_t) (void);
 
+
+typedef struct 
+{
+    int lcd_fd;
+    int rtc_fd;
+    
+    alarm_t *alarm_data;
+} funct_data_t;
+
+typedef void (*cmd_handler_t) (funct_data_t *data);
 typedef struct
 {
     const char *name;
     cmd_handler_t handler;
 } cmd_member_t;
-
-typedef enum {
-    ALARM_ONCE,  //uses at only
-    ALARM_DAILY, //uses time_of_day with day_mask 0x7F
-    ALARM_WEEKLY, //uses time_of_day and day_mask
-    ERROR
-} alarm_kind_t;
-
-typedef struct
-{
-    bool in_use_FLG;
-    int id;
-    alarm_kind_t kind;
-    int time_of_day; //seconds since midnight
-    uint8_t day_mask;
-    time_t at;
-    char name[17];
-} alarm_t;
-
-
 
 #endif /* USER_INTERFACE_H */
