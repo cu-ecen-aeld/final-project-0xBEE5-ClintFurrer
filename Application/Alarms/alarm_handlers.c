@@ -13,6 +13,7 @@
 #include <time.h>
 #include <linux/rtc.h>
 #include <cjson/cJSON.h>
+#include <syslog.h>
 
 #include "alarm_handlers.h"
 #include "QR_reader/qr_reader_app.h"
@@ -86,7 +87,7 @@ int save_alarm_list(alarm_t *alarm_lst)
     cJSON *root = cJSON_CreateObject(); //make base json object
     if (root == NULL)
     {
-        printf("root failed in json \n ");
+        syslog(LOG_ERR, "root failed in json %d\n", errno);
         cJSON_Delete(root);
         return -1;
     }
@@ -94,7 +95,7 @@ int save_alarm_list(alarm_t *alarm_lst)
     cJSON *myarr = cJSON_CreateArray(); //make an array for alarms
     if (myarr == NULL)
     {
-        printf("array create failed in json\n");
+        syslog(LOG_ERR, "array create failed in json %d\n", errno);
         cJSON_Delete(root);
         cJSON_Delete(myarr);
         return -1;
@@ -111,7 +112,7 @@ int save_alarm_list(alarm_t *alarm_lst)
             cJSON *obj = cJSON_CreateObject(); //make object
             if (!obj)
             {
-                printf("object create failed in json\n");
+                syslog(LOG_ERR,"object create failed in json %d\n", errno);
                 cJSON_Delete(root);
                 return -1;
             }
@@ -146,7 +147,7 @@ int save_alarm_list(alarm_t *alarm_lst)
     int fd = open(ALARM_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0664); //make tmp file in case it fails OG file is safe
     if (fd < 0)
     {
-        printf("file create failed\n");
+        syslog(LOG_ERR,"file create failed %d\n", errno);
         cJSON_free(json_str);
         cJSON_Delete(root);
         return -1;
@@ -154,7 +155,7 @@ int save_alarm_list(alarm_t *alarm_lst)
     
     while ((datalen != 0) && (ret != 0))
     {
-        printf("str_ptr=%p datalen=%zu\n", (const void *)json_str_ptr, datalen);
+        syslog(LOG_DEBUG,"str_ptr=%p datalen=%zu\n", (const void *)json_str_ptr, datalen);
         ret = write(fd, json_str_ptr, datalen);
         if (ret == -1)
         {
@@ -162,20 +163,20 @@ int save_alarm_list(alarm_t *alarm_lst)
             {
                 continue;
             }
-            printf("write error %d\n", errno);
+            syslog(LOG_ERR,"write error %d\n", errno);
             break;
         }
         datalen -= ret;
         json_str_ptr += ret;
     }
     //clean up json object and push file and close
-    printf("finishing save\n");
+    syslog(LOG_DEBUG,"finishing save\n");
     fsync(fd);
     cJSON_free(json_str);
    
     close(fd);
     rename(ALARM_FILE ".tmp", ALARM_FILE); //make now OG file
-    printf("alarms saved\n");
+    syslog(LOG_DEBUG,"alarms saved\n");
     return ret;
 }
 
@@ -191,7 +192,7 @@ int json_alarms_to_alarm_lst(alarm_t *alarm_lst)
     int fd = open(ALARM_FILE, O_RDONLY ); 
     if (fd < 0)
     {
-        printf("file open failed\n");
+        syslog(LOG_ERR, "file open failed %d\n", errno);
         return -1;
     }
 
@@ -209,7 +210,7 @@ int json_alarms_to_alarm_lst(alarm_t *alarm_lst)
             {
                 continue;
             }
-            printf("read error %d\n", errno);
+            syslog(LOG_ERR, "read error %d\n", errno);
             close(fd);
             return -1;
         }
@@ -229,7 +230,7 @@ int json_alarms_to_alarm_lst(alarm_t *alarm_lst)
     if (json == NULL) {
         const char *error_ptr = cJSON_GetErrorPtr();
         if (error_ptr != NULL) {
-            printf("Error: %s\n", error_ptr);
+            syslog(LOG_ERR, "Error: %s\n", error_ptr);
         }
         cJSON_Delete(json);
         return -1;
@@ -393,18 +394,18 @@ int arm_alarm(alarm_t *alarm_lst, int rtc_fd)
 
         char buf[32];
         strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tmv);
-        printf("alarm: %s UTC\n", buf);  
+        syslog(LOG_DEBUG,"alarm: %s UTC\n", buf);  
         ioctl(rtc_fd, RTC_WKALM_SET, &wk); //TODO error check
         ioctl(rtc_fd, RTC_AIE_ON, 0);
-        printf("new alarm found and armed! alarm idx %d\n", alarm_stat);
+        syslog(LOG_DEBUG,"new alarm found and armed! alarm idx %d\n", alarm_stat);
         alarm_status_bits.RTC_ARMED_FLG = 1;
     }
     else
     {
         ioctl(rtc_fd, RTC_AIE_OFF, 0);   /* nothing pending: disarm */
-        printf("no alarms are pending...\n");
+        syslog(LOG_DEBUG,"no alarms are pending...\n");
     }
-    printf("found alarm idx is the earlist %d\n", alarm_stat);
+    syslog(LOG_DEBUG,"found alarm idx is the earlist %d\n", alarm_stat);
 
     return alarm_stat;
 }
@@ -502,7 +503,7 @@ int QR_to_alarm_lst(alarm_t *alarm_lst, tiny_code_reader_results_t *qr_data)
     if (qr_data->RDY_FLG == 1)
     {
         qr_data->RDY_FLG = 0;
-        printf("In QR code handler\n");
+        //printf("In QR code handler\n");
         qr_data->empty_ticks = 0;
         if (qr_stat != -1) //read QR code data
         {
@@ -510,7 +511,7 @@ int QR_to_alarm_lst(alarm_t *alarm_lst, tiny_code_reader_results_t *qr_data)
             if (json == NULL) {
                 const char *error_ptr = cJSON_GetErrorPtr();
                 if (error_ptr != NULL) {
-                    printf("Error: %s\n", error_ptr);
+                    syslog(LOG_ERR, "Error: %s\n", error_ptr);
                 }
                 cJSON_Delete(json);
                 return -1;
@@ -524,16 +525,16 @@ int QR_to_alarm_lst(alarm_t *alarm_lst, tiny_code_reader_results_t *qr_data)
                 {
                     current_cmd = alarm_cmd_lookup(cmd->valuestring);
                 }
-                printf("current cmd val %d\n", current_cmd);
+                //printf("current cmd val %d\n", current_cmd);
                 switch(current_cmd)
                 {
                     case CMD_ALARM:
                     {
                         alarm_idx = alarm_status_bits.num_alarms;//read idx 
-                        printf("Init idx val %d\n", alarm_idx);
+                        //printf("Init idx val %d\n", alarm_idx);
                         alarm_idx++; //move to next spot
                         alarm_status_bits.num_alarms = alarm_idx; //save back
-                        printf("will write to alarm list idx %d\n", alarm_status_bits.num_alarms);
+                        //printf("will write to alarm list idx %d\n", alarm_status_bits.num_alarms);
                         if (alarm_idx < MAX_ALARMS)
                         {
                             cJSON *name = cJSON_GetObjectItemCaseSensitive(json, "name");

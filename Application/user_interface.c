@@ -16,6 +16,7 @@
 #include <linux/rtc.h>
 #include <sys/timerfd.h>
 #include <cjson/cJSON.h>
+#include <syslog.h>
 
 #include "user_interface.h"
 #include "QR_reader/qr_reader_app.h"
@@ -78,7 +79,7 @@ static int scan_devices(int *fds, int max)
             //found a good fd that supports needs
             name[0] = '\0';
             ioctl(fd, EVIOCGNAME(sizeof(name)), name); //query specific keys of input dev
-            printf("Using %s (%s)\n", path, name);
+            syslog(LOG_DEBUG, "Using %s (%s)\n", path, name);
             fds[count++] = fd;
         } 
         else 
@@ -96,7 +97,7 @@ int main (void)
     int cmd_idx = 0;
     char lcd_buff[48];
     int lcd_len;
-    int current_cmds = 0;
+    //int current_cmds = 0;
     tiny_code_reader_results_t qr_sensor;
     
     alarm_status_bits.id_cnt = 0;
@@ -119,8 +120,8 @@ int main (void)
 
     cmd_member_t supported_cmds[MAX_NUM_CMDS] = {gps_dis, temper_dis, alarm_dis};
 
-    current_cmds = sizeof(supported_cmds) / sizeof(supported_cmds[0]);
-    printf("current cmds %d\n", current_cmds);
+    //current_cmds = sizeof(supported_cmds) / sizeof(supported_cmds[0]);
+   
 
     static alarm_t alarms[MAX_ALARMS];   /* zero-initialized: all slots free */
 
@@ -131,7 +132,7 @@ int main (void)
     int lcd_fd = open("/dev/lcd", O_WRONLY);
     if (lcd_fd == -1)
     {
-        printf("LCD not found\n");
+        syslog(LOG_ERR,"LCD not found %d\n", errno);
         return -1;
     }
 
@@ -139,7 +140,7 @@ int main (void)
     if (rtc_fd == -1)
     {
         close(lcd_fd);
-        printf("RTC_1 was not found :(\n");
+        syslog(LOG_ERR,"RTC_1 was not found :( %d\n", errno);
         return -1;
     }
 
@@ -184,14 +185,14 @@ int main (void)
 
     if (timerfd_settime(qr_fd, 0, &ts_qr, NULL) == -1) 
     {
-        printf("QR timerfd_settime error\n");
+        syslog(LOG_ERR, "QR timerfd_settime error %d\n", errno);
         close(qr_fd);
         return -1;
     }
     
     if (timerfd_settime(timeD_fd, 0, &ts_timeD, NULL) == -1) 
     {
-        printf("QR timerfd_settime error\n");
+        syslog(LOG_ERR, "QR timerfd_settime error %d\n", errno);
         close(timeD_fd);
         return -1;
     }
@@ -222,7 +223,7 @@ int main (void)
     int save_stat = save_alarm_list(alarms);
     if (save_stat < 0)
     {
-        printf("save alarm failed %d\n", save_stat);
+        syslog(LOG_ERR, "save alarm failed %d\n", save_stat);
     }
 
     //alarm_stat is the index to armed alarm will be -1 if no alarms found to arm
@@ -237,7 +238,7 @@ int main (void)
             {
                 continue; //back to top IRQ happent
             }
-            printf("poll error! %d\n", errno);
+            syslog(LOG_ERR,"poll error! %d\n", errno);
             return -1;
         }
         struct input_event ev;
@@ -264,12 +265,12 @@ int main (void)
         int rtc_stat = RTC_handler(pfds, &rtc_data);
         if (rtc_stat == 0)
         {
-            printf("RTC alarm fired!\n");
+            syslog(LOG_DEBUG,"RTC alarm fired!\n");
             alarm_stat = alarm_status_bits.armed_alarm_idx;
-            printf("alarm stat %d\n", alarm_stat);
+            syslog(LOG_DEBUG,"alarm stat %d\n", alarm_stat);
             if (alarm_stat >= 0)
             {
-                printf("%s\n", alarms[alarm_stat].name);
+                syslog(LOG_DEBUG,"%s\n", alarms[alarm_stat].name);
                 
                 if (alarms[alarm_stat].kind == ALARM_ONCE)
                 {
@@ -301,7 +302,7 @@ int main (void)
             int save_stat = save_alarm_list(alarms); //save new alarm states
             if (save_stat < 0)
             {
-                printf("save alarm failed %d\n", save_stat);
+                syslog(LOG_DEBUG,"save alarm failed %d\n", save_stat);
             }
         }
 
@@ -316,20 +317,18 @@ int main (void)
             {
                 case KEY_UP: {
                     cmd_idx = (cmd_idx + 3 - 1) % 3;
-                    printf("UP key pressed\n");
-                    printf("cmd_idx up:%d\n", cmd_idx);
+                    syslog(LOG_DEBUG,"UP key pressed\n");
+                    syslog(LOG_DEBUG,"cmd_idx up:%d\n", cmd_idx);
                     lcd_len = snprintf(lcd_buff, sizeof(lcd_buff) - 1, "\033[Lx0y0;\033[Lk%s", supported_cmds[cmd_idx].name);
-                    //printf("%s\n", lcd_buff);
                     ret_lcd = write(lcd_fd, lcd_buff, lcd_len);                        
                     
                     break;
                 }
                 case KEY_DOWN: {
                     cmd_idx = (cmd_idx + 3 + 1) % 3;
-                    printf("key down pressed\n");
-                    printf("cmd_idx dwn:%d\n", cmd_idx);
+                    syslog(LOG_DEBUG,"key down pressed\n");
+                    syslog(LOG_DEBUG,"cmd_idx dwn:%d\n", cmd_idx);
                     lcd_len = snprintf(lcd_buff, sizeof(lcd_buff) - 1, "\033[Lx0y0;\033[Lk%s", supported_cmds[cmd_idx].name);
-                    //printf("%s\n", lcd_buff);
                     ret_lcd = write(lcd_fd, lcd_buff, lcd_len);
                     
                     if (ret_lcd == -1)
@@ -339,12 +338,12 @@ int main (void)
                     break;
                 }
                 case KEY_LEFT: {
-                    printf("key left pressed\n");
+                    syslog(LOG_DEBUG,"key left pressed\n");
                     break;
                 }
                 case KEY_ENTER: {
-                    printf("enter pressed\n");
-                    printf("enter cmd idx is %d\n", cmd_idx);
+                    syslog(LOG_DEBUG,"enter pressed\n");
+                    syslog(LOG_DEBUG,"enter cmd idx is %d\n", cmd_idx);
                     supported_cmds[cmd_idx].handler(&dataforfunction);
                     break;
                 }
@@ -476,7 +475,7 @@ int display_time_handler(struct pollfd *pfds, int lcd_fd)
     {
         if (errno != EAGAIN)
         {
-            fprintf(stderr, "QR timer read error: %s\n", strerror(errno)); //TODO don't like this
+            syslog(LOG_ERR, "QR timer read error: %d\n", errno); 
         }
         return 4;
     }   
@@ -529,7 +528,7 @@ int RTC_handler(struct pollfd *pfds, unsigned long *rtc_data)
     {
         if (errno != EAGAIN)
         {
-            fprintf(stderr, "rtc read error: %s\n", strerror(errno)); //TODO don't like this
+            syslog(LOG_ERR, "rtc read error: %d\n", errno);
         }
         return 4;
     }
@@ -566,8 +565,8 @@ void alarms_show(funct_data_t *data)
         {
             continue;
         }
-        printf("Name %s\n", data->alarm_data[idx].name);
-        printf("ID %d\n", data->alarm_data[idx].id);
+        syslog(LOG_DEBUG, "Name %s\n", data->alarm_data[idx].name);
+        syslog(LOG_DEBUG, "ID %d\n", data->alarm_data[idx].id);
     }
 
 }
