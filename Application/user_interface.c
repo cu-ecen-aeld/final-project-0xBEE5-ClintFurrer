@@ -655,6 +655,6 @@ void alarms_show(funct_data_t *data)
 void about_show(funct_data_t *data)
 {
     char line[48];
-    int len = snprintf(line, sizeof(line), "\033[Lx0y0;\033[Lk%s", "Dev By Clint & Ruben!");
+    int len = snprintf(line, sizeof(line), "\033[Lx0y0;\033[Lk%s", "DevByClint&Ruben!");
     write(data->lcd_fd, line, len);
 }
