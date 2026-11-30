@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <time.h>
 #include "Alarms/alarm_handlers.h"
+#include "gps/gps6mv2.h"
 
 extern alarm_status_t alarm_status_bits;
 
@@ -22,6 +23,7 @@ enum
     rtc_dev,
     qr_timer,
     timeD_timer,
+    gps_dev,
     num_devices
 };
 
@@ -33,6 +35,7 @@ typedef struct
     int rtc_fd;
     
     alarm_t *alarm_data;
+    struct gps_data *gps_ptr;
 } funct_data_t;
 
 typedef void (*cmd_handler_t) (funct_data_t *data);

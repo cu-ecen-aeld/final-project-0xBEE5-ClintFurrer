@@ -21,10 +21,13 @@
 #include "user_interface.h"
 #include "QR_reader/qr_reader_app.h"
 #include "Alarms/alarm_handlers.h"
+#include "SHT_sensor/sht3x.h"
+#include "gps/gps6mv2.h"
 
 void gps_show(funct_data_t *data);
 void temperature_show(funct_data_t *data);
 void alarms_show(funct_data_t *data);
+void about_show(funct_data_t *data);
 
 int display_time_handler(struct pollfd *pfds, int lcd_fd);
 int keyboard_handler(struct pollfd *pfds, struct input_event *ev);
@@ -97,6 +100,7 @@ int main (void)
     int cmd_idx = 0;
     char lcd_buff[48];
     int lcd_len;
+    struct gps_data   gps = {0};
     //int current_cmds = 0;
     tiny_code_reader_results_t qr_sensor;
     
@@ -117,8 +121,12 @@ int main (void)
     alarm_dis.name = "SHOW ALARMS";
     alarm_dis.handler = alarms_show;
 
+    cmd_member_t about_dis;
+    about_dis.name = "ABOUT INFO";
+    about_dis.handler = about_show;
 
-    cmd_member_t supported_cmds[MAX_NUM_CMDS] = {gps_dis, temper_dis, alarm_dis};
+
+    cmd_member_t supported_cmds[MAX_NUM_CMDS] = {gps_dis, temper_dis, alarm_dis, about_dis};
 
     //current_cmds = sizeof(supported_cmds) / sizeof(supported_cmds[0]);
    
@@ -128,6 +136,7 @@ int main (void)
     json_alarms_to_alarm_lst(alarms); //load from JSON file
     funct_data_t dataforfunction;
     dataforfunction.alarm_data = alarms;
+    dataforfunction.gps_ptr = &gps;
 
     int lcd_fd = open("/dev/lcd", O_WRONLY);
     if (lcd_fd == -1)
@@ -135,7 +144,7 @@ int main (void)
         syslog(LOG_ERR,"LCD not found %d\n", errno);
         return -1;
     }
-
+    dataforfunction.lcd_fd = lcd_fd;
     int rtc_fd = open("/dev/rtc1", O_NONBLOCK | O_RDONLY);
     if (rtc_fd == -1)
     {
@@ -143,12 +152,29 @@ int main (void)
         syslog(LOG_ERR,"RTC_1 was not found :( %d\n", errno);
         return -1;
     }
+    dataforfunction.rtc_fd = rtc_fd;
+
+    if (sht3x_init() < 0) 
+    {
+        syslog(LOG_ERR, "Failed to init SHT3x\n");
+        return -1;
+    }
+    sht3x_set_measurement(SHT3X_MEASUREMENT_PERIODIC_1HZ);
+
+    if (gps6mv2_init() < 0) 
+    {
+        syslog(LOG_ERR, "Failed to init GPS\n");
+        sht3x_deinit();
+    return -1;
+    }
 
     //scan for input devices
     int fds[MAX_DEVS];
     int num_dev = scan_devices(fds, MAX_DEVS);
     if (num_dev == 0)
     {
+        syslog(LOG_ERR, "num dev val is %d\n", num_dev);
+        syslog(LOG_ERR,"keyboard was not found :( %d\n", errno);
         close(lcd_fd);
         close(rtc_fd);
         return -1;
@@ -217,6 +243,8 @@ int main (void)
     pfds[timeD_timer].fd = timeD_fd;
     pfds[timeD_timer].events = POLLIN;
 
+    pfds[gps_dev].fd = gps6mv2_get_fd();
+    pfds[gps_dev].events = POLLIN;
 
     //TODO move some where else
     //save list 
@@ -245,6 +273,11 @@ int main (void)
         unsigned long rtc_data;
         ssize_t ret_lcd;
         
+        if (pfds[gps_dev].revents & POLLIN)
+        {
+            gps6mv2_read_data(&gps);
+        }
+
         int timeDis_stat = display_time_handler(pfds, lcd_fd);
         if (timeDis_stat != 0)
         {
@@ -316,7 +349,7 @@ int main (void)
             switch(ev.code)
             {
                 case KEY_UP: {
-                    cmd_idx = (cmd_idx + 3 - 1) % 3;
+                    cmd_idx = (cmd_idx + 4 - 1) % 4;
                     syslog(LOG_DEBUG,"UP key pressed\n");
                     syslog(LOG_DEBUG,"cmd_idx up:%d\n", cmd_idx);
                     lcd_len = snprintf(lcd_buff, sizeof(lcd_buff) - 1, "\033[Lx0y0;\033[Lk%s", supported_cmds[cmd_idx].name);
@@ -325,7 +358,7 @@ int main (void)
                     break;
                 }
                 case KEY_DOWN: {
-                    cmd_idx = (cmd_idx + 3 + 1) % 3;
+                    cmd_idx = (cmd_idx + 4 + 1) % 4;
                     syslog(LOG_DEBUG,"key down pressed\n");
                     syslog(LOG_DEBUG,"cmd_idx dwn:%d\n", cmd_idx);
                     lcd_len = snprintf(lcd_buff, sizeof(lcd_buff) - 1, "\033[Lx0y0;\033[Lk%s", supported_cmds[cmd_idx].name);
@@ -539,34 +572,89 @@ int RTC_handler(struct pollfd *pfds, unsigned long *rtc_data)
     return (*rtc_data & RTC_AF) ? 0 : 1; //RTC_AF (0x20) Alarm_flag masked with data
 }
 
-
-
+/**
+ * 
+ */
 void gps_show(funct_data_t *data)
 {
-    printf("gps menu\n");
+    char line[48];
+    syslog(LOG_DEBUG,"gps menu\n");
+    if (data->gps_ptr->fix_valid) 
+    {
+        syslog(LOG_DEBUG,"GPS: Lat=%.6f, Lon=%.6f, Alt=%.1fm, Sats=%u, UTC=%s\n\n",
+                data->gps_ptr->latitude, data->gps_ptr->longitude, data->gps_ptr->altitude_m,
+                data->gps_ptr->satellites_used, data->gps_ptr->utc_time);
+
+        int len = snprintf(line, sizeof(line), "\033[Lx0y0;\033[LkGPS:L%.3f, Lon%.3f", data->gps_ptr->latitude, data->gps_ptr->longitude);
+        write(data->lcd_fd, line, len);
+    } 
+    else 
+    {
+        syslog(LOG_DEBUG,"GPS: No fix yet (Sats=%u, UTC=%s)\n\n",
+                data->gps_ptr->satellites_used, data->gps_ptr->utc_time[0] ? data->gps_ptr->utc_time : "--");
+
+        int len = snprintf(line, sizeof(line), "\033[Lx0y0;\033[LkSats=%u", data->gps_ptr->satellites_used);
+        write(data->lcd_fd, line, len);
+    }
+
 }
 
-
-
+/**
+ * Display temp and humidity to LCD
+ */
 void temperature_show(funct_data_t *data)
 {
-    printf("temperature menu\n");
+    struct sht3x_data env = {0};
+    char line[48];
+    syslog(LOG_DEBUG,"temperature menu\n");
+
+    if (sht3x_read_data(&env) == 0) 
+    {
+        syslog(LOG_DEBUG,"Temp: %.2f C | Humidity: %.2f %%RH\n",
+                env.temp1_input / 1000.0,
+                env.humidity1_input / 1000.0);
+    }
+
+    int len = snprintf(line, sizeof(line), "\033[Lx0y0;\033[Lk%.2fC %.2f%%RH", env.temp1_input / 1000.0, env.humidity1_input / 1000.0);
+    write(data->lcd_fd, line, len);
+
 }
 
-
-
+/**
+ * Display one alarm to lcd
+ */
 void alarms_show(funct_data_t *data)
 {
-    printf("show alarms\n");
+    char line[48];
+    int FLG = 0;
+    syslog(LOG_DEBUG, "show alarms\n");
 
     for(int idx = 0; idx < MAX_ALARMS; idx++)
     {
         if (data->alarm_data[idx].in_use_FLG != 1)
         {
+            FLG = 1;
             continue;
         }
         syslog(LOG_DEBUG, "Name %s\n", data->alarm_data[idx].name);
         syslog(LOG_DEBUG, "ID %d\n", data->alarm_data[idx].id);
+        int len = snprintf(line, sizeof(line), "\033[Lx0y0;\033[Lk%s",data->alarm_data[idx].name);
+        write(data->lcd_fd, line, len);
+        FLG = 0;
     }
+    if (FLG == 1)
+    {
+        int len = snprintf(line, sizeof(line), "\033[Lx0y0;\033[Lk%s", "No Alarms set");
+        write(data->lcd_fd, line, len);
+    }
+}
 
+/**
+ * 
+ */
+void about_show(funct_data_t *data)
+{
+    char line[48];
+    int len = snprintf(line, sizeof(line), "\033[Lx0y0;\033[Lk%s", "Dev By Clint & Ruben!");
+    write(data->lcd_fd, line, len);
 }
